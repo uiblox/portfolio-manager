@@ -19,6 +19,7 @@ Review your portfolio all together or sliced down.
 - **Filter** by asset management company, by label, or both.
 - **Summary cards:** market value, cost basis, and gain/loss ($ and %).
 - **Allocation charts** by ticker, by company, and by label.
+- **Sector view:** a nested donut plus a breakdown list. The inner ring is sectors; the outer ring is the stocks in each sector, each drawn as a different shade of that sector's color (largest holding darkest). Tickers held at several companies are combined, and tickers without a sector appear under a gray "Unassigned". It follows the company and label filters.
 - **Holdings table** (sortable): shares, average cost, current price, value, gain/loss, portfolio weight, and labels.
 - **Refresh prices** button with an "as of" timestamp. Positions whose price can't be fetched are valued at cost; stale prices are marked with ⚠.
 
@@ -27,6 +28,9 @@ Add, edit, and delete asset management companies (e.g. Fidelity, Vanguard). Dele
 
 ### Holdings
 Add, edit, and delete tickers under a company with shares, average cost per share, and notes. The same ticker can be held at several companies; each company/ticker pair is unique. Tickers are uppercased automatically.
+
+### Sectors
+Create named, colored sectors (e.g. "GPUs" in green). A new sector is given a color automatically (the next unused one from a built-in palette); you can change it with the color picker before saving or edit it later. Each ticker belongs to at most one sector, set from the Holdings tab; the choice applies to that ticker at every company. Deleting a sector leaves its tickers Unassigned. Sectors differ from labels: a ticker has one sector (which drives color on the dashboard) but can have many labels.
 
 ### Labels
 Create reusable, colored labels (e.g. `dividend`, `tech`, `long-term`). A holding can have any number of labels, and labels can also be created inline while adding a holding. Deleting a label removes it from all holdings.
@@ -55,7 +59,7 @@ Save any comparison to a log (with an optional note, and quantity required).
 
 All data lives in a single SQLite file: `server/data/portfolio.db`. Back it up by copying that file. Set the `DB_FILE` environment variable to use a different location, and `PORT` to change the API port (default 3001). The schema is created automatically on startup.
 
-Tables: `companies`, `holdings`, `labels`, `holding_labels`, `trade_logs`, `price_cache`.
+Tables: `companies`, `holdings`, `labels`, `holding_labels`, `sectors`, `ticker_sectors`, `trade_logs`, `price_cache`.
 
 ## Prices
 
@@ -70,12 +74,12 @@ server/            Express + better-sqlite3 API (TypeScript)
   src/prices.ts    price/quote providers and cache
   test/            API tests (in-memory SQLite)
 client/            Vite + React + TypeScript UI
-  src/pages/       Dashboard, Holdings, Companies, Labels, TradeEvaluator
+  src/pages/       Dashboard, Holdings, Companies, Sectors, Labels, TradeEvaluator
   src/trade.ts     trade evaluation math
 ```
 
 ### API overview
-`/api/companies`, `/api/holdings`, `/api/labels`, `/api/portfolio/summary` (supports `companyId`, `labelId`), `/api/prices/refresh`, `/api/quote/:ticker`, `/api/trade-logs`.
+`/api/companies`, `/api/holdings`, `/api/labels`, `/api/sectors`, `/api/portfolio/summary` (supports `companyId`, `labelId`), `/api/prices/refresh`, `/api/quote/:ticker`, `/api/trade-logs`.
 
 ## Not included (possible future work)
 Transaction history or multiple lots, dividends, CSV import/export, multi-currency, authentication, and rebalancing suggestions.

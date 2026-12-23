@@ -112,6 +112,41 @@ describe("quote lookup", () => {
   });
 });
 
+describe("sectors", () => {
+  it("assigns sectors per ticker and builds the sector breakdown", async () => {
+    const { a, b } = await seed();
+    const gpu = (await post("/api/sectors", { name: "GPUs", color: "#16a34a" })).body;
+    expect((await post("/api/sectors", { name: "GPUs" })).status).toBe(409);
+    expect((await post("/api/sectors", { name: "X", color: "green" })).status).toBe(400);
+    // color is auto-assigned when omitted, distinct from existing ones, and still editable
+    const auto1 = (await post("/api/sectors", { name: "Auto1" })).body;
+    const auto2 = (await post("/api/sectors", { name: "Auto2" })).body;
+    expect(auto1.color).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(new Set([gpu.color, auto1.color, auto2.color]).size).toBe(3);
+    await request(app).put(`/api/sectors/${auto1.id}`).send({ name: "Auto1", color: "#123456" }).expect(200);
+    expect((await request(app).get("/api/sectors")).body.find((x: any) => x.id === auto1.id).color).toBe("#123456");
+    // assigning AAPL at Fidelity applies to AAPL everywhere
+    const h = (await request(app).get(`/api/holdings?companyId=${a.id}`)).body[0];
+    await request(app).put(`/api/holdings/${h.id}`)
+      .send({ companyId: a.id, ticker: "AAPL", shares: 10, avgCost: 150, labelIds: [], sectorId: gpu.id }).expect(200);
+    const all = (await request(app).get("/api/holdings")).body;
+    expect(all.filter((x: any) => x.ticker === "AAPL").every((x: any) => x.sectorName === "GPUs")).toBe(true);
+    // omitting sectorId leaves it alone
+    await request(app).put(`/api/holdings/${h.id}`).send({ companyId: a.id, ticker: "AAPL", shares: 11, avgCost: 150 }).expect(200);
+    const s = (await request(app).get("/api/portfolio/summary")).body;
+    const g = s.bySector.find((x: any) => x.name === "GPUs");
+    expect(g.color).toBe("#16a34a");
+    expect(g.tickers).toHaveLength(1);
+    expect(g.tickers[0].value).toBe(3200); // (11 + 5) shares * $200
+    expect(s.bySector.find((x: any) => x.name === "Unassigned").value).toBe(2000);
+    // bad sector rejected; null clears; deleting a sector unassigns
+    expect((await request(app).put(`/api/holdings/${h.id}`).send({ companyId: a.id, ticker: "AAPL", shares: 1, avgCost: 1, sectorId: 999 })).status).toBe(400);
+    await request(app).delete(`/api/sectors/${gpu.id}`).expect(204);
+    expect((await request(app).get("/api/holdings")).body.every((x: any) => x.sectorId === null)).toBe(true);
+    void b;
+  });
+});
+
 describe("trade logs", () => {
   const side = (t: string) => ({ ticker: t, quantity: 10, entry: 100, target: 120, stop: 90 });
   it("saves, lists newest first, validates, deletes", async () => {

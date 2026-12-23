@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { api, money, num, pct, type Group, type SummaryHolding } from "../api";
+import { api, money, num, pct, type Group, type SectorGroup, type SummaryHolding } from "../api";
+import { shades } from "../colors";
 import ErrorText from "../components/ErrorText";
 import LabelChip from "../components/LabelChip";
 
@@ -30,6 +31,53 @@ function Allocation({ title, data }: { title: string; data: Group[] }) {
             ))}
           </ul>
         </>
+      )}
+    </div>
+  );
+}
+
+/** Nested donut: inner ring = sectors, outer ring = stocks shaded from their sector's color. */
+function SectorView({ data }: { data: SectorGroup[] }) {
+  const colored = data.map((s) => {
+    const sh = shades(s.color, s.tickers.length);
+    return { ...s, tickers: s.tickers.map((t, i) => ({ ...t, color: sh[i] })) };
+  });
+  const outer = colored.flatMap((s) => s.tickers.map((t) => ({ name: `${t.ticker} (${s.name})`, value: t.value, color: t.color })));
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <h3>By sector</h3>
+      {!colored.length ? <p className="empty">No data</p> : (
+        <div className="sectorview">
+          <ResponsiveContainer width="100%" height={320}>
+            <PieChart>
+              <Pie data={colored} dataKey="value" nameKey="name" outerRadius={75} stroke="none">
+                {colored.map((s) => <Cell key={s.name} fill={s.color} />)}
+              </Pie>
+              <Pie data={outer} dataKey="value" nameKey="name" innerRadius={82} outerRadius={125} stroke="none">
+                {outer.map((o) => <Cell key={o.name} fill={o.color} />)}
+              </Pie>
+              <Tooltip formatter={(v: number) => money(v)} />
+            </PieChart>
+          </ResponsiveContainer>
+          <div className="sectorlist">
+            {colored.map((s) => (
+              <div key={s.name} className="sectorgroup">
+                <div className="sectorhead">
+                  <span className="dot" style={{ background: s.color }} /> <strong>{s.name}</strong>
+                  <span className="r">{money(s.value)} · {pct(s.weight)}</span>
+                </div>
+                <ul className="legend">
+                  {s.tickers.map((t) => (
+                    <li key={t.ticker}>
+                      <span className="dot" style={{ background: t.color }} />{t.ticker}
+                      <span className="r">{money(t.value)} · {pct(t.weight)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -105,6 +153,7 @@ export default function Dashboard() {
             <Allocation title="By company" data={s.byCompany} />
             <Allocation title="By label" data={s.byLabel} />
           </div>
+          <SectorView data={s.bySector} />
           <table>
             <thead>
               <tr>

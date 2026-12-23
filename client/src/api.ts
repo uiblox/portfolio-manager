@@ -1,21 +1,28 @@
 export interface Company { id: number; name: string; notes: string; holdingCount: number }
 export interface Label { id: number; name: string; color: string }
+export interface Sector { id: number; name: string; color: string; tickerCount: number }
 export interface Holding {
   id: number; companyId: number; companyName: string; ticker: string;
+  sectorId: number | null; sectorName: string | null; sectorColor: string | null;
   shares: number; avgCost: number; notes: string; labels: Label[];
 }
 export interface HoldingInput {
   companyId: number; ticker: string; shares: number; avgCost: number; notes: string; labelIds: number[];
+  sectorId?: number | null; // omit to leave the ticker's sector unchanged
 }
 export interface SummaryHolding extends Holding {
   price: number | null; priceStale: boolean; cost: number; value: number | null;
   gain: number | null; gainPct: number | null; weight: number;
 }
 export interface Group { name: string; color?: string; value: number; cost: number; weight: number }
+export interface SectorGroup {
+  id: number | null; name: string; color: string; value: number; cost: number; weight: number;
+  tickers: { ticker: string; value: number; cost: number; weight: number }[];
+}
 export interface Summary {
   totals: { cost: number; value: number; gain: number; gainPct: number | null };
   holdings: SummaryHolding[];
-  byTicker: Group[]; byCompany: Group[]; byLabel: Group[];
+  byTicker: Group[]; byCompany: Group[]; byLabel: Group[]; bySector: SectorGroup[];
   pricesAsOf: number | null; priceError: string | null;
 }
 
@@ -41,6 +48,11 @@ export const api = {
   saveLabel: (l: { id?: number; name: string; color: string }) =>
     l.id ? req<Label>("PUT", `/labels/${l.id}`, l) : req<Label>("POST", "/labels", l),
   deleteLabel: (id: number) => req<void>("DELETE", `/labels/${id}`),
+
+  sectors: () => req<Sector[]>("GET", "/sectors"),
+  saveSector: (s: { id?: number; name: string; color: string }) =>
+    s.id ? req<Sector>("PUT", `/sectors/${s.id}`, s) : req<Sector>("POST", "/sectors", s),
+  deleteSector: (id: number) => req<void>("DELETE", `/sectors/${id}`),
 
   holdings: () => req<Holding[]>("GET", "/holdings"),
   saveHolding: (id: number | undefined, h: HoldingInput) =>

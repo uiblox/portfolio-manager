@@ -24,6 +24,17 @@ const labelSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(50),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Color must be hex like #6366f1").default("#6366f1"),
 });
+const SECTOR_PALETTE = ["#16a34a", "#2563eb", "#dc2626", "#d97706", "#9333ea", "#0891b2", "#db2777", "#65a30d", "#ea580c", "#4f46e5", "#0d9488", "#ca8a04"];
+/** First palette color not already used by a sector; cycles once every color is taken. */
+export function nextSectorColor(used: string[]): string {
+  const taken = new Set(used.map((c) => c.toLowerCase()));
+  return SECTOR_PALETTE.find((c) => !taken.has(c)) ?? SECTOR_PALETTE[used.length % SECTOR_PALETTE.length];
+}
+const sectorSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(50),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Color must be hex like #16a34a"),
+});
+const newSectorSchema = sectorSchema.extend({ color: sectorSchema.shape.color.optional() });
 const holdingSchema = z.object({
   companyId: z.number().int().positive(),
   ticker: z.string().trim().min(1, "Ticker is required").max(20).transform((s) => s.toUpperCase()),
@@ -31,6 +42,8 @@ const holdingSchema = z.object({
   avgCost: z.number().min(0, "Cost must be 0 or more"),
   notes: z.string().max(1000).default(""),
   labelIds: z.array(z.number().int().positive()).default([]),
+  // omitted = leave the ticker's sector alone; null = clear it
+  sectorId: z.number().int().positive().nullable().optional(),
 });
 
 const sideSchema = z.object({
@@ -64,9 +77,14 @@ export function createApp(db: Db, provider: PriceProvider, details: DetailProvid
     shares: r.shares,
     avgCost: r.avg_cost,
     notes: r.notes,
+    sectorId: r.sector_id ?? null,
+    sectorName: r.sector_name ?? null,
+    sectorColor: r.sector_color ?? null,
     labels: labelsFor.all(r.id) as { id: number; name: string; color: string }[],
   });
-  const HOLDING_SELECT = `SELECT h.*, c.name AS company_name FROM holdings h JOIN companies c ON c.id = h.company_id`;
+  const HOLDING_SELECT = `SELECT h.*, c.name AS company_name, s.id AS sector_id, s.name AS sector_name, s.color AS sector_color
+    FROM holdings h JOIN companies c ON c.id = h.company_id
+    LEFT JOIN ticker_sectors ts ON ts.ticker = h.ticker LEFT JOIN sectors s ON s.id = ts.sector_id`;
   const getHolding = (id: number) => {
     const r = db.prepare(`${HOLDING_SELECT} WHERE h.id = ?`).get(id);
     return r ? holdingRow(r) : undefined;
@@ -135,6 +153,32 @@ export function createApp(db: Db, provider: PriceProvider, details: DetailProvid
     res.status(204).end();
   });
 
+  // ---------- sectors ----------
+  api.get("/sectors", (_req, res) => {
+    res.json(db.prepare(
+      `SELECT s.id, s.name, s.color, COUNT(ts.ticker) AS tickerCount FROM sectors s
+       LEFT JOIN ticker_sectors ts ON ts.sector_id = s.id GROUP BY s.id ORDER BY s.name`).all());
+  });
+  api.post("/sectors", (req, res) => {
+    const b = newSectorSchema.parse(req.body);
+    const used = (db.prepare("SELECT color FROM sectors").all() as { color: string }[]).map((r) => r.color);
+    const color = b.color ?? nextSectorColor(used); // auto-assign unless the caller chose one
+    const r = db.prepare("INSERT INTO sectors (name, color) VALUES (?, ?)").run(b.name, color);
+    res.status(201).json({ id: Number(r.lastInsertRowid), name: b.name, color, tickerCount: 0 });
+  });
+  api.put("/sectors/:id", (req, res) => {
+    const id = idParam(req.params.id);
+    const b = sectorSchema.parse(req.body);
+    const r = db.prepare("UPDATE sectors SET name = ?, color = ? WHERE id = ?").run(b.name, b.color, id);
+    if (!r.changes) throw new HttpError(404, "Sector not found");
+    res.json({ id, ...b });
+  });
+  api.delete("/sectors/:id", (req, res) => {
+    const r = db.prepare("DELETE FROM sectors WHERE id = ?").run(idParam(req.params.id));
+    if (!r.changes) throw new HttpError(404, "Sector not found");
+    res.status(204).end();
+  });
+
   // ---------- holdings ----------
   api.get("/holdings", (req, res) => {
     res.json(listHoldings(optId(req.query.companyId), optId(req.query.labelId)));
@@ -155,6 +199,13 @@ export function createApp(db: Db, provider: PriceProvider, details: DetailProvid
     }
     const valid = (db.prepare("SELECT id FROM labels").all() as { id: number }[]).map((l) => l.id);
     setLabels(hid!, b.labelIds.filter((l) => valid.includes(l)));
+    if (b.sectorId === null) {
+      db.prepare("DELETE FROM ticker_sectors WHERE ticker = ?").run(b.ticker);
+    } else if (b.sectorId !== undefined) {
+      if (!db.prepare("SELECT 1 FROM sectors WHERE id = ?").get(b.sectorId)) throw new HttpError(400, "Sector not found");
+      db.prepare("INSERT INTO ticker_sectors (ticker, sector_id) VALUES (?, ?) ON CONFLICT(ticker) DO UPDATE SET sector_id = excluded.sector_id")
+        .run(b.ticker, b.sectorId);
+    }
     return hid!;
   });
   api.post("/holdings", (req, res) => {
@@ -221,6 +272,30 @@ export function createApp(db: Db, provider: PriceProvider, details: DetailProvid
         .sort((a, b) => b.value - a.value);
     };
 
+    // Sector view: tickers are combined across companies within each sector.
+    const sectorMap = new Map<string, { id: number | null; name: string; color: string; value: number; cost: number; tickers: Map<string, { ticker: string; value: number; cost: number }> }>();
+    for (const r of rows) {
+      const key = r.sectorId === null ? "none" : String(r.sectorId);
+      const sec = sectorMap.get(key) ?? {
+        id: r.sectorId, name: r.sectorName ?? "Unassigned", color: r.sectorColor ?? "#94a3b8",
+        value: 0, cost: 0, tickers: new Map(),
+      };
+      const t = sec.tickers.get(r.ticker) ?? { ticker: r.ticker, value: 0, cost: 0 };
+      t.value += eff(r); t.cost += r.cost;
+      sec.value += eff(r); sec.cost += r.cost;
+      sec.tickers.set(r.ticker, t);
+      sectorMap.set(key, sec);
+    }
+    const bySector = [...sectorMap.values()]
+      .map((s) => ({
+        id: s.id, name: s.name, color: s.color, value: s.value, cost: s.cost,
+        weight: totalValue ? s.value / totalValue : 0,
+        tickers: [...s.tickers.values()]
+          .map((t) => ({ ...t, weight: totalValue ? t.value / totalValue : 0 }))
+          .sort((a, b) => b.value - a.value),
+      }))
+      .sort((a, b) => b.value - a.value);
+
     const fetchedAts = Object.values(cache).map((c) => c.fetchedAt);
     res.json({
       totals: {
@@ -232,6 +307,7 @@ export function createApp(db: Db, provider: PriceProvider, details: DetailProvid
       holdings: withWeight,
       byTicker: group((r) => [{ key: r.ticker }]),
       byCompany: group((r) => [{ key: r.companyName }]),
+      bySector,
       byLabel: group((r) =>
         r.labels.length ? r.labels.map((l) => ({ key: l.name, color: l.color })) : [{ key: "Unlabeled" }],
       ),

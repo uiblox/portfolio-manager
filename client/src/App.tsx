@@ -3,6 +3,7 @@ import Dashboard from "./pages/Dashboard";
 import Holdings from "./pages/Holdings";
 import Companies from "./pages/Companies";
 import TradeEvaluator from "./pages/TradeEvaluator";
+import Sectors from "./pages/Sectors";
 import Labels from "./pages/Labels";
 
 export default function App() {
@@ -15,6 +16,7 @@ export default function App() {
           <NavLink to="/holdings">Holdings</NavLink>
           <NavLink to="/evaluator">Trade Evaluator</NavLink>
           <NavLink to="/companies">Companies</NavLink>
+          <NavLink to="/sectors">Sectors</NavLink>
           <NavLink to="/labels">Labels</NavLink>
         </nav>
       </header>
@@ -24,6 +26,7 @@ export default function App() {
           <Route path="/holdings" element={<Holdings />} />
           <Route path="/evaluator" element={<TradeEvaluator />} />
           <Route path="/companies" element={<Companies />} />
+          <Route path="/sectors" element={<Sectors />} />
           <Route path="/labels" element={<Labels />} />
         </Routes>
       </main>

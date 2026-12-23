@@ -42,3 +42,7 @@ th.sortable { cursor:pointer; user-select:none; }
 .field { display:flex; flex-direction:column; gap:3px; margin-bottom:8px; } .field input { width:100%; }
 .verdict { font-size:15px; }
 .logday { margin-bottom: 16px; } .logday h4 { margin: 0 0 6px; font-size: 13px; }
+.sectorview { display:grid; grid-template-columns:minmax(260px,1fr) minmax(260px,1fr); gap:16px; align-items:center; }
+@media (max-width: 700px) { .sectorview { grid-template-columns:1fr; } }
+.sectorgroup { margin-bottom:10px; } .sectorhead { display:flex; align-items:center; gap:6px; } .sectorhead .r { margin-left:auto; }
+.sectorgroup .legend { padding-left:16px; }
