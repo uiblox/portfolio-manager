@@ -1,0 +1,292 @@
+import express from "express";
+import cors from "cors";
+import { z, ZodError } from "zod";
+import type { Db } from "./db.js";
+import { refreshPrices, readCache, STALE_AFTER_MS, yahooDetailProvider, type PriceProvider, type DetailProvider } from "./prices.js";
+
+const idParam = (v: string) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, "Invalid id");
+  return n;
+};
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+const companySchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(100),
+  notes: z.string().max(1000).default(""),
+});
+const labelSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(50),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Color must be hex like #6366f1").default("#6366f1"),
+});
+const holdingSchema = z.object({
+  companyId: z.number().int().positive(),
+  ticker: z.string().trim().min(1, "Ticker is required").max(20).transform((s) => s.toUpperCase()),
+  shares: z.number().positive("Shares must be greater than 0"),
+  avgCost: z.number().min(0, "Cost must be 0 or more"),
+  notes: z.string().max(1000).default(""),
+  labelIds: z.array(z.number().int().positive()).default([]),
+});
+
+const sideSchema = z.object({
+  ticker: z.string().trim().min(1, "Ticker is required").max(20).transform((s) => s.toUpperCase()),
+  name: z.string().max(200).default(""),
+  current: z.number().positive().nullable().default(null),
+  quantity: z.number().positive("Quantity must be greater than 0"),
+  entry: z.number().positive(),
+  target: z.number().positive(),
+  stop: z.number().positive(),
+  low52: z.number().positive().nullable().default(null),
+});
+const tradeLogSchema = z.object({ sides: z.tuple([sideSchema, sideSchema]), note: z.string().max(500).default("") });
+
+export function createApp(db: Db, provider: PriceProvider, details: DetailProvider = yahooDetailProvider) {
+  const app = express();
+  app.use(cors());
+  app.use(express.json());
+  const api = express.Router();
+
+  // ---------- helpers ----------
+  const labelsFor = db.prepare(
+    `SELECT l.id, l.name, l.color FROM labels l JOIN holding_labels hl ON hl.label_id = l.id
+     WHERE hl.holding_id = ? ORDER BY l.name`,
+  );
+  const holdingRow = (r: any) => ({
+    id: r.id,
+    companyId: r.company_id,
+    companyName: r.company_name,
+    ticker: r.ticker,
+    shares: r.shares,
+    avgCost: r.avg_cost,
+    notes: r.notes,
+    labels: labelsFor.all(r.id) as { id: number; name: string; color: string }[],
+  });
+  const HOLDING_SELECT = `SELECT h.*, c.name AS company_name FROM holdings h JOIN companies c ON c.id = h.company_id`;
+  const getHolding = (id: number) => {
+    const r = db.prepare(`${HOLDING_SELECT} WHERE h.id = ?`).get(id);
+    return r ? holdingRow(r) : undefined;
+  };
+  const listHoldings = (companyId?: number, labelId?: number) => {
+    const where: string[] = [];
+    const args: number[] = [];
+    if (companyId) (where.push("h.company_id = ?"), args.push(companyId));
+    if (labelId) (where.push("h.id IN (SELECT holding_id FROM holding_labels WHERE label_id = ?)"), args.push(labelId));
+    const sql = `${HOLDING_SELECT} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY c.name, h.ticker`;
+    return (db.prepare(sql).all(...args) as any[]).map(holdingRow);
+  };
+  const setLabels = (holdingId: number, labelIds: number[]) => {
+    db.prepare("DELETE FROM holding_labels WHERE holding_id = ?").run(holdingId);
+    const ins = db.prepare("INSERT OR IGNORE INTO holding_labels (holding_id, label_id) VALUES (?, ?)");
+    for (const l of new Set(labelIds)) ins.run(holdingId, l);
+  };
+  const optId = (v: unknown) => (typeof v === "string" && v ? idParam(v) : undefined);
+
+  // ---------- companies ----------
+  api.get("/companies", (_req, res) => {
+    res.json(
+      (db.prepare(
+        `SELECT c.id, c.name, c.notes, COUNT(h.id) AS holdingCount FROM companies c
+         LEFT JOIN holdings h ON h.company_id = c.id GROUP BY c.id ORDER BY c.name`,
+      ).all()),
+    );
+  });
+  api.post("/companies", (req, res) => {
+    const b = companySchema.parse(req.body);
+    const r = db.prepare("INSERT INTO companies (name, notes) VALUES (?, ?)").run(b.name, b.notes);
+    res.status(201).json({ id: Number(r.lastInsertRowid), name: b.name, notes: b.notes, holdingCount: 0 });
+  });
+  api.put("/companies/:id", (req, res) => {
+    const id = idParam(req.params.id);
+    const b = companySchema.parse(req.body);
+    const r = db.prepare("UPDATE companies SET name = ?, notes = ? WHERE id = ?").run(b.name, b.notes, id);
+    if (!r.changes) throw new HttpError(404, "Company not found");
+    res.json({ id, ...b });
+  });
+  api.delete("/companies/:id", (req, res) => {
+    const r = db.prepare("DELETE FROM companies WHERE id = ?").run(idParam(req.params.id));
+    if (!r.changes) throw new HttpError(404, "Company not found");
+    res.status(204).end();
+  });
+
+  // ---------- labels ----------
+  api.get("/labels", (_req, res) => {
+    res.json(db.prepare("SELECT id, name, color FROM labels ORDER BY name").all());
+  });
+  api.post("/labels", (req, res) => {
+    const b = labelSchema.parse(req.body);
+    const r = db.prepare("INSERT INTO labels (name, color) VALUES (?, ?)").run(b.name, b.color);
+    res.status(201).json({ id: Number(r.lastInsertRowid), ...b });
+  });
+  api.put("/labels/:id", (req, res) => {
+    const id = idParam(req.params.id);
+    const b = labelSchema.parse(req.body);
+    const r = db.prepare("UPDATE labels SET name = ?, color = ? WHERE id = ?").run(b.name, b.color, id);
+    if (!r.changes) throw new HttpError(404, "Label not found");
+    res.json({ id, ...b });
+  });
+  api.delete("/labels/:id", (req, res) => {
+    const r = db.prepare("DELETE FROM labels WHERE id = ?").run(idParam(req.params.id));
+    if (!r.changes) throw new HttpError(404, "Label not found");
+    res.status(204).end();
+  });
+
+  // ---------- holdings ----------
+  api.get("/holdings", (req, res) => {
+    res.json(listHoldings(optId(req.query.companyId), optId(req.query.labelId)));
+  });
+  const saveHolding = db.transaction((id: number | null, b: z.infer<typeof holdingSchema>) => {
+    if (!db.prepare("SELECT 1 FROM companies WHERE id = ?").get(b.companyId)) throw new HttpError(400, "Company not found");
+    let hid = id;
+    if (id === null) {
+      hid = Number(
+        db.prepare("INSERT INTO holdings (company_id, ticker, shares, avg_cost, notes) VALUES (?, ?, ?, ?, ?)")
+          .run(b.companyId, b.ticker, b.shares, b.avgCost, b.notes).lastInsertRowid,
+      );
+    } else {
+      const r = db
+        .prepare("UPDATE holdings SET company_id=?, ticker=?, shares=?, avg_cost=?, notes=? WHERE id=?")
+        .run(b.companyId, b.ticker, b.shares, b.avgCost, b.notes, id);
+      if (!r.changes) throw new HttpError(404, "Holding not found");
+    }
+    const valid = (db.prepare("SELECT id FROM labels").all() as { id: number }[]).map((l) => l.id);
+    setLabels(hid!, b.labelIds.filter((l) => valid.includes(l)));
+    return hid!;
+  });
+  api.post("/holdings", (req, res) => {
+    res.status(201).json(getHolding(saveHolding(null, holdingSchema.parse(req.body))));
+  });
+  api.put("/holdings/:id", (req, res) => {
+    const id = idParam(req.params.id);
+    res.json(getHolding(saveHolding(id, holdingSchema.parse(req.body))));
+  });
+  api.delete("/holdings/:id", (req, res) => {
+    const r = db.prepare("DELETE FROM holdings WHERE id = ?").run(idParam(req.params.id));
+    if (!r.changes) throw new HttpError(404, "Holding not found");
+    res.status(204).end();
+  });
+
+  // ---------- prices & summary ----------
+  api.post("/prices/refresh", async (_req, res) => {
+    const tickers = (db.prepare("SELECT DISTINCT ticker FROM holdings").all() as { ticker: string }[]).map((r) => r.ticker);
+    const { error } = await refreshPrices(db, provider, tickers, true);
+    res.json({ ok: !error, error: error ?? null });
+  });
+
+  api.get("/portfolio/summary", async (req, res) => {
+    const companyId = optId(req.query.companyId);
+    const labelId = optId(req.query.labelId);
+    const all = (db.prepare("SELECT DISTINCT ticker FROM holdings").all() as { ticker: string }[]).map((r) => r.ticker);
+    const { error } = await refreshPrices(db, provider, all);
+    const cache = readCache(db);
+    const now = Date.now();
+
+    const rows = listHoldings(companyId, labelId).map((h) => {
+      const q = cache[h.ticker];
+      const cost = h.shares * h.avgCost;
+      const price = q?.price ?? null;
+      const value = price === null ? null : h.shares * price;
+      return {
+        ...h,
+        price,
+        priceStale: !q || now - q.fetchedAt > STALE_AFTER_MS,
+        cost,
+        value,
+        gain: value === null ? null : value - cost,
+        gainPct: value === null || cost === 0 ? null : (value - cost) / cost,
+      };
+    });
+
+    // Positions without a price are valued at cost so totals and weights stay meaningful.
+    const eff = (r: (typeof rows)[number]) => r.value ?? r.cost;
+    const totalCost = rows.reduce((s, r) => s + r.cost, 0);
+    const totalValue = rows.reduce((s, r) => s + eff(r), 0);
+    const withWeight = rows.map((r) => ({ ...r, weight: totalValue ? eff(r) / totalValue : 0 }));
+
+    const group = (keys: (r: (typeof rows)[number]) => { key: string; color?: string }[]) => {
+      const m = new Map<string, { name: string; color?: string; value: number; cost: number }>();
+      for (const r of rows)
+        for (const k of keys(r)) {
+          const g = m.get(k.key) ?? { name: k.key, color: k.color, value: 0, cost: 0 };
+          g.value += eff(r);
+          g.cost += r.cost;
+          m.set(k.key, g);
+        }
+      return [...m.values()]
+        .map((g) => ({ ...g, weight: totalValue ? g.value / totalValue : 0 }))
+        .sort((a, b) => b.value - a.value);
+    };
+
+    const fetchedAts = Object.values(cache).map((c) => c.fetchedAt);
+    res.json({
+      totals: {
+        cost: totalCost,
+        value: totalValue,
+        gain: totalValue - totalCost,
+        gainPct: totalCost ? (totalValue - totalCost) / totalCost : null,
+      },
+      holdings: withWeight,
+      byTicker: group((r) => [{ key: r.ticker }]),
+      byCompany: group((r) => [{ key: r.companyName }]),
+      byLabel: group((r) =>
+        r.labels.length ? r.labels.map((l) => ({ key: l.name, color: l.color })) : [{ key: "Unlabeled" }],
+      ),
+      pricesAsOf: fetchedAts.length ? Math.min(...fetchedAts) : null,
+      priceError: error ?? null,
+    });
+  });
+
+  // ---------- trade evaluator ----------
+  api.get("/quote/:ticker", async (req, res, next) => {
+    try {
+      const ticker = req.params.ticker.trim().toUpperCase();
+      if (!/^[A-Z0-9.\-^=]{1,20}$/.test(ticker)) throw new HttpError(400, "Invalid ticker");
+      let d = null;
+      try {
+        d = await details(ticker);
+      } catch {
+        throw new HttpError(502, "Could not reach the price provider");
+      }
+      if (!d) throw new HttpError(404, `No quote found for ${ticker}`);
+      res.json(d);
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  const logRow = (r: any) => ({ id: r.id, createdAt: r.created_at, ...JSON.parse(r.data) });
+  api.get("/trade-logs", (_req, res) => {
+    res.json((db.prepare("SELECT * FROM trade_logs ORDER BY created_at DESC, id DESC").all() as any[]).map(logRow));
+  });
+  api.post("/trade-logs", (req, res) => {
+    const b = tradeLogSchema.parse(req.body);
+    const createdAt = new Date().toISOString();
+    const r = db.prepare("INSERT INTO trade_logs (created_at, data) VALUES (?, ?)").run(createdAt, JSON.stringify(b));
+    res.status(201).json({ id: Number(r.lastInsertRowid), createdAt, ...b });
+  });
+  api.delete("/trade-logs/:id", (req, res) => {
+    const r = db.prepare("DELETE FROM trade_logs WHERE id = ?").run(idParam(req.params.id));
+    if (!r.changes) throw new HttpError(404, "Log entry not found");
+    res.status(204).end();
+  });
+
+  app.use("/api", api);
+
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err instanceof ZodError) {
+      return res.status(400).json({ error: err.issues.map((i) => i.message).join("; ") });
+    }
+    if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+    if (err instanceof Error && /UNIQUE constraint failed/.test(err.message)) {
+      return res.status(409).json({ error: "That entry already exists" });
+    }
+    console.error(err);
+    res.status(500).json({ error: "Internal server error" });
+  });
+
+  return app;
+}

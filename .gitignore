@@ -1,0 +1,42 @@
+# Dependencies and build output
+node_modules
+dist
+.vite
+coverage
+
+# Local data: your holdings, trade logs, and cached prices (private!)
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+server/data/*
+!server/data/.gitkeep
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.crt
+.npmrc
+
+# Logs
+*.log
+npm-debug.log*
+
+# Exports/backups you might make of portfolio data
+*.csv
+*.xlsx
+*.bak
+backup*/
+
+# Editor, OS, and tool files
+.DS_Store
+.idea
+.vscode
+.claude
+*.swp
