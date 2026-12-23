@@ -60,3 +60,4 @@ tr.watch-near td:first-child { box-shadow: inset 4px 0 var(--near-edge); }
 .swatch { display:inline-block; width:14px; height:14px; border-radius:3px; border:1px solid var(--line); }
 .swatch.watch-hit { background: var(--hit-bg); border-color: var(--hit-edge); }
 .swatch.watch-near { background: var(--near-bg); border-color: var(--near-edge); margin-left: 12px; }
+.handle.disabled { cursor: not-allowed; opacity: .35; }
