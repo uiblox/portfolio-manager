@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS ticker_sectors (
   ticker TEXT PRIMARY KEY,
   sector_id INTEGER NOT NULL REFERENCES sectors(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS watchlist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticker TEXT NOT NULL UNIQUE,
+  target_price REAL,
+  notes TEXT NOT NULL DEFAULT '',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS price_cache (
   ticker TEXT PRIMARY KEY,
   price REAL NOT NULL,
@@ -60,5 +68,10 @@ export function openDb(file: string): Db {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
+  // Databases created before drag-and-drop ordering lack the position column.
+  const cols = db.prepare("PRAGMA table_info(watchlist)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "position")) {
+    db.exec("ALTER TABLE watchlist ADD COLUMN position INTEGER NOT NULL DEFAULT 0; UPDATE watchlist SET position = id;");
+  }
   return db;
 }

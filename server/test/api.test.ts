@@ -112,6 +112,43 @@ describe("quote lookup", () => {
   });
 });
 
+describe("watchlist", () => {
+  it("adds, prices, flags owned, edits, and deletes", async () => {
+    const co = (await post("/api/companies", { name: "Fidelity" })).body;
+    await post("/api/holdings", { companyId: co.id, ticker: "VTI", shares: 1, avgCost: 90 });
+    const a = await post("/api/watchlist", { ticker: "aapl", targetPrice: 160, notes: "wait for dip" });
+    expect(a.status).toBe(201);
+    expect(a.body.ticker).toBe("AAPL");
+    expect(a.body.price).toBe(200);
+    expect(a.body.pctFromTarget).toBeCloseTo(0.25); // 200 is 25% above a 160 target
+    expect((await post("/api/watchlist", { ticker: "AAPL" })).status).toBe(409);
+    expect((await post("/api/watchlist", { ticker: "X", targetPrice: -1 })).status).toBe(400);
+    await post("/api/watchlist", { ticker: "VTI" });
+    await post("/api/watchlist", { ticker: "NOQUOTE" });
+    const list = (await request(app).get("/api/watchlist")).body.items;
+    expect(list.map((i: any) => i.ticker)).toEqual(["AAPL", "VTI", "NOQUOTE"]); // insertion order
+    expect(list.find((i: any) => i.ticker === "VTI").owned).toBe(true);
+    const nq = list.find((i: any) => i.ticker === "NOQUOTE");
+    expect(nq.price).toBeNull();
+    expect(nq.pctFromTarget).toBeNull();
+    await request(app).put(`/api/watchlist/${a.body.id}`).send({ targetPrice: null, notes: "x" }).expect(200);
+    expect((await request(app).get("/api/watchlist")).body.items[0].targetPrice).toBeNull();
+    // reorder: persists, and rejects incomplete / duplicate / unknown ids
+    const ids = list.map((i: any) => i.id);
+    const reversed = [...ids].reverse();
+    await request(app).put("/api/watchlist/order").send({ ids: reversed }).expect(204);
+    expect((await request(app).get("/api/watchlist")).body.items.map((i: any) => i.id)).toEqual(reversed);
+    expect((await request(app).put("/api/watchlist/order").send({ ids: ids.slice(1) })).status).toBe(400);
+    expect((await request(app).put("/api/watchlist/order").send({ ids: [ids[0], ids[0], ids[1]] })).status).toBe(400);
+    expect((await request(app).put("/api/watchlist/order").send({ ids: [...ids.slice(1), 999] })).status).toBe(400);
+    const added = (await post("/api/watchlist", { ticker: "NEW" })).body; // new items go to the bottom
+    expect((await request(app).get("/api/watchlist")).body.items.at(-1).id).toBe(added.id);
+    await request(app).delete(`/api/watchlist/${added.id}`).expect(204);
+    await request(app).delete(`/api/watchlist/${a.body.id}`).expect(204);
+    await request(app).delete(`/api/watchlist/${a.body.id}`).expect(404);
+  });
+});
+
 describe("sectors", () => {
   it("assigns sectors per ticker and builds the sector breakdown", async () => {
     const { a, b } = await seed();

@@ -69,6 +69,11 @@ export const api = {
   tradeLogs: () => req<TradeLog[]>("GET", "/trade-logs"),
   saveTradeLog: (b: { sides: [TradeSide, TradeSide]; note: string }) => req<TradeLog>("POST", "/trade-logs", b),
   deleteTradeLog: (id: number) => req<void>("DELETE", `/trade-logs/${id}`),
+  watchlist: () => req<{ items: WatchItem[]; priceError: string | null }>("GET", "/watchlist"),
+  addWatch: (w: { ticker: string; targetPrice: number | null; notes: string }) => req<WatchItem>("POST", "/watchlist", w),
+  saveWatch: (id: number, w: { targetPrice: number | null; notes: string }) => req<void>("PUT", `/watchlist/${id}`, w),
+  reorderWatch: (ids: number[]) => req<void>("PUT", "/watchlist/order", { ids }),
+  deleteWatch: (id: number) => req<void>("DELETE", `/watchlist/${id}`),
   refreshPrices: () => req<{ ok: boolean; error: string | null }>("POST", "/prices/refresh"),
 };
 
@@ -83,6 +88,12 @@ export interface TradeSide {
   entry: number; target: number; stop: number; low52: number | null;
 }
 export interface TradeLog { id: number; createdAt: string; sides: [TradeSide, TradeSide]; note: string }
+
+export interface WatchItem {
+  id: number; ticker: string; name: string | null; notes: string; createdAt: string;
+  targetPrice: number | null; price: number | null; priceStale: boolean;
+  pctFromTarget: number | null; owned: boolean;
+}
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 export const money = (n: number | null) => (n === null ? "—" : usd.format(n));

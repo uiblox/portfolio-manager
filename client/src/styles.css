@@ -1,6 +1,6 @@
-:root { --bg:#f8fafc; --fg:#0f172a; --muted:#64748b; --card:#fff; --line:#e2e8f0; --accent:#2563eb; --pos:#15803d; --neg:#b91c1c; }
+:root { --hit-bg:#dcfce7; --near-bg:#fef3c7; --near-edge:#d97706; --hit-edge:#16a34a; --bg:#f8fafc; --fg:#0f172a; --muted:#64748b; --card:#fff; --line:#e2e8f0; --accent:#2563eb; --pos:#15803d; --neg:#b91c1c; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#0b1120; --fg:#e2e8f0; --muted:#94a3b8; --card:#111a2e; --line:#223049; --accent:#60a5fa; --pos:#4ade80; --neg:#f87171; }
+  :root { --hit-bg:#14532d66; --near-bg:#78350f66; --near-edge:#f59e0b; --hit-edge:#4ade80; --bg:#0b1120; --fg:#e2e8f0; --muted:#94a3b8; --card:#111a2e; --line:#223049; --accent:#60a5fa; --pos:#4ade80; --neg:#f87171; }
 }
 * { box-sizing: border-box; }
 body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
@@ -46,3 +46,17 @@ th.sortable { cursor:pointer; user-select:none; }
 @media (max-width: 700px) { .sectorview { grid-template-columns:1fr; } }
 .sectorgroup { margin-bottom:10px; } .sectorhead { display:flex; align-items:center; gap:6px; } .sectorhead .r { margin-left:auto; }
 .sectorgroup .legend { padding-left:16px; }
+tr[draggable=true] { cursor: default; }
+.handle { cursor: grab; color: var(--muted); user-select: none; text-align: center; padding: 8px 4px; }
+.handle:active { cursor: grabbing; }
+.handle:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+tr.dragging { opacity: .4; }
+tr.dropover td { border-top: 2px solid var(--accent); }
+tr.watch-hit td { background: var(--hit-bg); }
+tr.watch-near td { background: var(--near-bg); }
+tr.watch-hit td:first-child { box-shadow: inset 4px 0 var(--hit-edge); }
+tr.watch-near td:first-child { box-shadow: inset 4px 0 var(--near-edge); }
+.legend-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--muted); margin:0 0 12px; }
+.swatch { display:inline-block; width:14px; height:14px; border-radius:3px; border:1px solid var(--line); }
+.swatch.watch-hit { background: var(--hit-bg); border-color: var(--hit-edge); }
+.swatch.watch-near { background: var(--near-bg); border-color: var(--near-edge); margin-left: 12px; }

@@ -35,6 +35,9 @@ Create named, colored sectors (e.g. "GPUs" in green). A new sector is given a co
 ### Labels
 Create reusable, colored labels (e.g. `dividend`, `tech`, `long-term`). A holding can have any number of labels, and labels can also be created inline while adding a holding. Deleting a label removes it from all holdings.
 
+### Watchlist
+Track tickers you don't own yet. Each entry has an optional target buy price and notes, plus a live price, the company name, and how far the price is from your target (shown as "at target" once it reaches your buy price). Tickers you already hold are marked `owned`. Rows turn **green** when the price is at or below your target buy price and **yellow-orange** when it is within 10% above it. Drag rows by the ⋮⋮ handle to put them in your own order (or focus the handle and press Alt+↑ / Alt+↓); the order is saved. New entries are added at the bottom. **Evaluate** opens the Trade Evaluator with that ticker and its target price prefilled, and its quote looked up automatically.
+
 ### Trade Evaluator
 Compare two potential trades side by side to see which is the better buy.
 - **Look up** a ticker to prefill its current price and 52-week low from Yahoo Finance (both stay editable).
@@ -59,7 +62,7 @@ Save any comparison to a log (with an optional note, and quantity required).
 
 All data lives in a single SQLite file: `server/data/portfolio.db`. Back it up by copying that file. Set the `DB_FILE` environment variable to use a different location, and `PORT` to change the API port (default 3001). The schema is created automatically on startup.
 
-Tables: `companies`, `holdings`, `labels`, `holding_labels`, `sectors`, `ticker_sectors`, `trade_logs`, `price_cache`.
+Tables: `companies`, `holdings`, `labels`, `holding_labels`, `sectors`, `ticker_sectors`, `watchlist`, `trade_logs`, `price_cache`.
 
 ## Prices
 
@@ -74,12 +77,12 @@ server/            Express + better-sqlite3 API (TypeScript)
   src/prices.ts    price/quote providers and cache
   test/            API tests (in-memory SQLite)
 client/            Vite + React + TypeScript UI
-  src/pages/       Dashboard, Holdings, Companies, Sectors, Labels, TradeEvaluator
+  src/pages/       Dashboard, Holdings, Companies, Sectors, Watchlist, Labels, TradeEvaluator
   src/trade.ts     trade evaluation math
 ```
 
 ### API overview
-`/api/companies`, `/api/holdings`, `/api/labels`, `/api/sectors`, `/api/portfolio/summary` (supports `companyId`, `labelId`), `/api/prices/refresh`, `/api/quote/:ticker`, `/api/trade-logs`.
+`/api/companies`, `/api/holdings`, `/api/labels`, `/api/sectors`, `/api/watchlist`, `/api/portfolio/summary` (supports `companyId`, `labelId`), `/api/prices/refresh`, `/api/quote/:ticker`, `/api/trade-logs`.
 
 ## Not included (possible future work)
 Transaction history or multiple lots, dividends, CSV import/export, multi-currency, authentication, and rebalancing suggestions.

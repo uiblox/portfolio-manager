@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, money, pct, type TradeLog, type TradeSide } from "../api";
 import { evaluate, pickWinner, type TradeResult } from "../trade";
@@ -8,12 +9,14 @@ interface Side { ticker: string; name: string; current: string; quantity: string
 const blank: Side = { ticker: "", name: "", current: "", quantity: "", entry: "", target: "", stop: "", low52: "" };
 const n = (s: string) => (s.trim() === "" ? undefined : Number(s));
 
-function Column({ side, set, result, winner }: { side: Side; set: (s: Side) => void; result: TradeResult; winner: boolean }) {
+function Column({ side, set, result, winner, autoLookup }: { side: Side; set: (s: Side) => void; result: TradeResult; winner: boolean; autoLookup?: boolean }) {
   const lookup = useMutation({
     mutationFn: () => api.quote(side.ticker.trim()),
     onSuccess: (q) =>
       set({ ...side, ticker: q.ticker, name: q.name ?? "", current: String(q.price), low52: q.fiftyTwoWeekLow !== undefined ? String(q.fiftyTwoWeekLow) : side.low52 }),
   });
+  // arriving from the watchlist: fetch the quote once so price and 52-week low are prefilled
+  useEffect(() => { if (autoLookup && side.ticker) lookup.mutate(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const field = (key: keyof Side, label: string, hint?: string) => (
     <label className="field">
       <span>{label}{hint && <small className="muted"> {hint}</small>}</span>
@@ -114,7 +117,12 @@ function TradeLogs({ onLoad }: { onLoad: (l: TradeLog) => void }) {
 export default function TradeEvaluator() {
   const qc = useQueryClient();
   const [note, setNote] = useState("");
-  const [sides, setSides] = useState<[Side, Side]>([blank, blank]);
+  const [params] = useSearchParams();
+  const fromWatch = (params.get("ticker") ?? "").toUpperCase();
+  const [sides, setSides] = useState<[Side, Side]>([
+    fromWatch ? { ...blank, ticker: fromWatch, entry: params.get("entry") ?? "" } : blank,
+    blank,
+  ]);
   const results = sides.map((s) =>
     evaluate({ quantity: n(s.quantity), entry: n(s.entry), target: n(s.target), stop: n(s.stop), low52: n(s.low52) ?? null, current: n(s.current) ?? null }),
   ) as [TradeResult, TradeResult];
@@ -139,7 +147,7 @@ export default function TradeEvaluator() {
       <h2>Trade evaluator</h2>
       <p className="muted">Compare two trade setups. The better trade has the higher reward-to-risk ratio (profit to target ÷ loss to stop); ties go to the larger profit %.</p>
       <div className="evalgrid">
-        <Column side={sides[0]} set={set(0)} result={results[0]} winner={w === 0} />
+        <Column side={sides[0]} set={set(0)} result={results[0]} winner={w === 0} autoLookup={!!fromWatch} />
         <Column side={sides[1]} set={set(1)} result={results[1]} winner={w === 1} />
       </div>
       <div className="card verdict">

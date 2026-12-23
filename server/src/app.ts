@@ -35,6 +35,11 @@ const sectorSchema = z.object({
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Color must be hex like #16a34a"),
 });
 const newSectorSchema = sectorSchema.extend({ color: sectorSchema.shape.color.optional() });
+const watchSchema = z.object({
+  ticker: z.string().trim().min(1, "Ticker is required").max(20).transform((s) => s.toUpperCase()),
+  targetPrice: z.number().positive("Target price must be greater than 0").nullable().default(null),
+  notes: z.string().max(1000).default(""),
+});
 const holdingSchema = z.object({
   companyId: z.number().int().positive(),
   ticker: z.string().trim().min(1, "Ticker is required").max(20).transform((s) => s.toUpperCase()),
@@ -153,6 +158,64 @@ export function createApp(db: Db, provider: PriceProvider, details: DetailProvid
     res.status(204).end();
   });
 
+  // ---------- watchlist ----------
+  const watchItem = (r: any, cache: ReturnType<typeof readCache>, owned: Set<string>, now: number) => {
+    const q = cache[r.ticker];
+    const price = q?.price ?? null;
+    return {
+      id: r.id, ticker: r.ticker, notes: r.notes, createdAt: r.created_at,
+      targetPrice: r.target_price ?? null,
+      name: q?.name ?? null,
+      price,
+      priceStale: !q || now - q.fetchedAt > STALE_AFTER_MS,
+      // positive = price is above your target; <= 0 means it has reached your buy price
+      pctFromTarget: price !== null && r.target_price ? (price - r.target_price) / r.target_price : null,
+      owned: owned.has(r.ticker),
+    };
+  };
+  api.get("/watchlist", async (_req, res) => {
+    const rows = db.prepare("SELECT * FROM watchlist ORDER BY position, id").all() as any[];
+    const { error } = await refreshPrices(db, provider, rows.map((r) => r.ticker));
+    const cache = readCache(db);
+    const owned = new Set((db.prepare("SELECT DISTINCT ticker FROM holdings").all() as { ticker: string }[]).map((r) => r.ticker));
+    const now = Date.now();
+    res.json({ items: rows.map((r) => watchItem(r, cache, owned, now)), priceError: error ?? null });
+  });
+  api.post("/watchlist", async (req, res, next) => {
+    try {
+      const b = watchSchema.parse(req.body);
+      const r = db.prepare("INSERT INTO watchlist (ticker, target_price, notes, position) VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM watchlist))").run(b.ticker, b.targetPrice, b.notes);
+      await refreshPrices(db, provider, [b.ticker]);
+      const owned = new Set((db.prepare("SELECT DISTINCT ticker FROM holdings").all() as { ticker: string }[]).map((x) => x.ticker));
+      const row = db.prepare("SELECT * FROM watchlist WHERE id = ?").get(Number(r.lastInsertRowid));
+      res.status(201).json(watchItem(row, readCache(db), owned, Date.now()));
+    } catch (e) {
+      next(e);
+    }
+  });
+  // must be registered before /watchlist/:id
+  api.put("/watchlist/order", (req, res) => {
+    const { ids } = z.object({ ids: z.array(z.number().int().positive()) }).parse(req.body);
+    const existing = (db.prepare("SELECT id FROM watchlist").all() as { id: number }[]).map((r) => r.id);
+    if (ids.length !== existing.length || new Set(ids).size !== ids.length || !ids.every((i) => existing.includes(i)))
+      throw new HttpError(400, "Order must list every watchlist item exactly once");
+    const up = db.prepare("UPDATE watchlist SET position = ? WHERE id = ?");
+    db.transaction(() => ids.forEach((id, i) => up.run(i + 1, id)))();
+    res.status(204).end();
+  });
+  api.put("/watchlist/:id", (req, res) => {
+    const id = idParam(req.params.id);
+    const b = watchSchema.omit({ ticker: true }).parse(req.body);
+    const r = db.prepare("UPDATE watchlist SET target_price = ?, notes = ? WHERE id = ?").run(b.targetPrice, b.notes, id);
+    if (!r.changes) throw new HttpError(404, "Watchlist item not found");
+    res.json({ id, ...b });
+  });
+  api.delete("/watchlist/:id", (req, res) => {
+    const r = db.prepare("DELETE FROM watchlist WHERE id = ?").run(idParam(req.params.id));
+    if (!r.changes) throw new HttpError(404, "Watchlist item not found");
+    res.status(204).end();
+  });
+
   // ---------- sectors ----------
   api.get("/sectors", (_req, res) => {
     res.json(db.prepare(
@@ -223,7 +286,7 @@ export function createApp(db: Db, provider: PriceProvider, details: DetailProvid
 
   // ---------- prices & summary ----------
   api.post("/prices/refresh", async (_req, res) => {
-    const tickers = (db.prepare("SELECT DISTINCT ticker FROM holdings").all() as { ticker: string }[]).map((r) => r.ticker);
+    const tickers = (db.prepare("SELECT ticker FROM holdings UNION SELECT ticker FROM watchlist").all() as { ticker: string }[]).map((r) => r.ticker);
     const { error } = await refreshPrices(db, provider, tickers, true);
     res.json({ ok: !error, error: error ?? null });
   });
